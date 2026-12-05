@@ -6425,6 +6425,7 @@ version = "0.2.4"
 dependencies = [
  "anyhow",
  "chrono",
+ "cosmic-text",
  "cpal",
  "dirs 7.0.0",
  "gpui",

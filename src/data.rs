@@ -346,7 +346,7 @@ pub enum Format {
     Vtt,
     Ass,
     Txt,
-    /// A new video with the cues in a subtitle track.
+    /// A new video with the cues burned into the picture.
     Video,
 }
 
@@ -1607,7 +1607,7 @@ pub fn build_export(glossary: &[Term], p: &Project, o: &ExportOptions) -> Built 
                     (Role::A, text),
                 ]);
             }
-            // Video is an mp4. Its body is the SRT track that gets muxed in.
+            // Video is an mp4. Its body is the SRT text that gets burned in.
             Format::Srt | Format::Vtt | Format::Video => {
                 if o.format != Format::Vtt {
                     rows.push(one(Role::Idx, &(i + 1).to_string()));
@@ -1924,7 +1924,7 @@ mod tests {
     }
 
     #[test]
-    fn video_export_is_an_srt_track() {
+    fn video_export_builds_the_srt_to_burn() {
         let mut p = Project::new(
             "t".into(),
             Kind::Video,

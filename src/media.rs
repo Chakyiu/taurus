@@ -1,11 +1,11 @@
 //! Reading videos through ffprobe and ffmpeg. Apps started from Finder do not
 //! inherit the shell's PATH, so the usual Homebrew locations are searched too.
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::Value;
@@ -54,6 +54,12 @@ pub struct Probe {
     pub video: Option<String>,
     /// Codec of `video` (`h264`, `hevc`, …) when there is a picture.
     pub video_codec: Option<String>,
+    /// Display size after ffmpeg's rotation metadata is applied.
+    pub video_size: Option<(u32, u32)>,
+    /// Frame rate as a rational number (`numerator`, `denominator`).
+    pub frame_rate: Option<(u32, u32)>,
+    /// Pixel shape as a rational number (`numerator`, `denominator`).
+    pub pixel_aspect: Option<(u32, u32)>,
     pub subs: Vec<SubTrack>,
     pub audio: Vec<AudioTrack>,
 }
@@ -97,10 +103,16 @@ pub fn probe(path: &Path) -> Result<Probe> {
         match s["codec_type"].as_str() {
             Some("video") if s["disposition"]["attached_pic"].as_u64() != Some(1) => {
                 if probe.video.is_none() {
-                    let w = s["width"].as_u64().unwrap_or(0);
-                    let h = s["height"].as_u64().unwrap_or(0);
+                    let w = s["width"].as_u64().unwrap_or(0) as u32;
+                    let h = s["height"].as_u64().unwrap_or(0) as u32;
                     probe.video = Some(format!("{} {w}×{h}", video_codec_name(&codec)));
                     probe.video_codec = Some(codec);
+                    probe.video_size = Some(display_size(w, h, rotation_degrees(s)));
+                    probe.frame_rate = s["avg_frame_rate"]
+                        .as_str()
+                        .and_then(parse_rate)
+                        .or_else(|| s["r_frame_rate"].as_str().and_then(parse_rate));
+                    probe.pixel_aspect = s["sample_aspect_ratio"].as_str().and_then(parse_aspect);
                 }
             }
             Some("audio") => probe.audio.push(AudioTrack {
@@ -125,6 +137,44 @@ pub fn probe(path: &Path) -> Result<Probe> {
     // Subtitle payloads are read only after the user picks a track. Extracting
     // every text track here made the probe duplicate the chosen-track work.
     Ok(probe)
+}
+
+fn parse_rate(raw: &str) -> Option<(u32, u32)> {
+    let (n, d) = raw.split_once('/')?;
+    let n = n.parse::<u32>().ok()?;
+    let d = d.parse::<u32>().ok()?;
+    (n > 0 && d > 0).then_some((n, d))
+}
+
+fn parse_aspect(raw: &str) -> Option<(u32, u32)> {
+    let (n, d) = raw.split_once(':')?;
+    let n = n.parse::<u32>().ok()?;
+    let d = d.parse::<u32>().ok()?;
+    (n > 0 && d > 0).then_some((n, d))
+}
+
+fn rotation_degrees(stream: &Value) -> Option<f64> {
+    let parse = |v: &Value| v.as_f64().or_else(|| v.as_str()?.parse::<f64>().ok());
+    if let Some(rotation) = parse(&stream["tags"]["rotate"]) {
+        return Some(rotation);
+    }
+    stream["side_data_list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|side| {
+            (side["side_data_type"].as_str() == Some("Display Matrix"))
+                .then(|| parse(&side["rotation"]))
+                .flatten()
+        })
+}
+
+fn display_size(w: u32, h: u32, rotation: Option<f64>) -> (u32, u32) {
+    let quarter_turn = rotation.is_some_and(|r| {
+        let r = r.rem_euclid(360.0);
+        (r - 90.0).abs() < 1.0 || (r - 270.0).abs() < 1.0
+    });
+    if quarter_turn { (h, w) } else { (w, h) }
 }
 
 fn video_codec_name(codec: &str) -> String {
@@ -299,29 +349,11 @@ fn first_line(bytes: &[u8]) -> Option<String> {
         .map(String::from)
 }
 
-static SRT_SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// True when the picture and every audio stream already play in QuickTime
-/// inside an mp4, so the export can copy them instead of re-encoding.
-fn can_stream_copy(probe: &Probe) -> bool {
-    let video = matches!(
-        probe.video_codec.as_deref(),
-        Some("h264" | "hevc" | "mpeg4")
-    );
-    let audio = probe
-        .audio
-        .iter()
-        .all(|a| matches!(a.codec.as_str(), "aac" | "mp3" | "ac3" | "eac3"));
-    video && audio
-}
-
-/// Muxes `script` (SRT) into a new video at `dest` as a subtitle track. The
-/// source file is only read. Picture and sound that QuickTime already plays
-/// are copied; anything else is re-encoded, because a normal ffmpeg build
-/// cannot draw subtitles onto the picture. `progress` receives 0–1 from
-/// ffmpeg's `out_time_us` when `duration_ms` is known. A set `cancel` flag
-/// kills the encode and removes the partial file.
-pub fn embed_subtitles(
+/// Burns `script` (SRT) into a new video at `dest`. The picture is decoded,
+/// overlaid with the cue text and re-encoded; compatible sound is copied and
+/// anything else becomes AAC. `progress` receives 0–1 as frames are written.
+/// A set `cancel` flag kills the encode and removes the partial file.
+pub fn burn_subtitles(
     video: &Path,
     script: &str,
     dest: &Path,
@@ -333,14 +365,6 @@ pub fn embed_subtitles(
         bail!("cancelled");
     }
     let ffmpeg = need("ffmpeg")?;
-    let srt_path = std::env::temp_dir().join(format!(
-        "taurus-{}-{}.srt",
-        std::process::id(),
-        SRT_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::write(&srt_path, script.as_bytes()).context("writing the subtitle file")?;
-    let _srt = Scratch::remove(srt_path.clone());
-
     if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).ok();
     }
@@ -351,189 +375,21 @@ pub fn embed_subtitles(
             .unwrap_or("video.mp4")
     ));
     let mut partial = Scratch::remove(tmp.clone());
-
-    let probed = probe(video).ok();
-    let mut copy = probed.as_ref().is_some_and(can_stream_copy);
-    let hevc = probed.as_ref().and_then(|p| p.video_codec.as_deref()) == Some("hevc");
-    loop {
-        let job = Mux {
-            ffmpeg: &ffmpeg,
-            video,
-            srt: &srt_path,
-            tmp: &tmp,
-            copy,
-            tag_hevc: copy && hevc,
-            duration_ms,
-            cancel,
-        };
-        match mux(&job, &mut progress) {
-            Ok(()) => break,
-            Err(e) if e.to_string() == "cancelled" || !copy => return Err(e),
-            Err(_) => {
-                copy = false;
-                let _ = std::fs::remove_file(&tmp);
-            }
-        }
-    }
+    let probed = probe(video).context("reading the video")?;
+    crate::burn::burn_subtitles(
+        &ffmpeg,
+        video,
+        script,
+        &tmp,
+        &probed,
+        duration_ms,
+        cancel,
+        &mut progress,
+    )?;
     std::fs::rename(&tmp, dest).context("saving the video")?;
     partial.keep = true;
     progress(1.0);
     Ok(())
-}
-
-struct Mux<'a> {
-    ffmpeg: &'a Path,
-    video: &'a Path,
-    srt: &'a Path,
-    tmp: &'a Path,
-    copy: bool,
-    tag_hevc: bool,
-    duration_ms: i64,
-    cancel: &'a Arc<AtomicBool>,
-}
-
-fn mux(job: &Mux<'_>, progress: &mut impl FnMut(f32)) -> Result<()> {
-    let mut cmd = Command::new(job.ffmpeg);
-    cmd.args(["-hide_banner", "-nostdin", "-y", "-i"])
-        .arg(job.video)
-        .arg("-i")
-        .arg(job.srt)
-        .args(["-map", "0:v:0", "-map", "0:a?", "-map", "1:0"]);
-    if job.copy {
-        cmd.args(["-c:v", "copy", "-c:a", "copy"]);
-        if job.tag_hevc {
-            cmd.args(["-tag:v", "hvc1"]);
-        }
-    } else {
-        cmd.args([
-            "-vf",
-            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "20",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-        ]);
-    }
-    let mut child = cmd
-        .args([
-            "-c:s",
-            "mov_text",
-            "-disposition:s:0",
-            "default",
-            "-movflags",
-            "+faststart",
-            "-progress",
-            "pipe:1",
-            "-nostats",
-            "-f",
-            "mp4",
-        ])
-        .arg(job.tmp)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("starting ffmpeg")?;
-
-    let finished = Arc::new(AtomicBool::new(false));
-    let finished2 = Arc::clone(&finished);
-    let cancel2 = Arc::clone(job.cancel);
-    let pid = child.id();
-    std::thread::spawn(move || {
-        while !finished2.load(Ordering::Relaxed) {
-            if cancel2.load(Ordering::Relaxed) {
-                let _ = Command::new("/bin/kill")
-                    .args(["-9", &pid.to_string()])
-                    .status();
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
-    });
-    let _stop_watch = Flag(finished);
-
-    let stderr = child.stderr.take();
-    let err_task = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut stderr) = stderr {
-            let _ = stderr.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let mut reader = BufReader::new(child.stdout.take().context("ffmpeg progress")?);
-    let mut line = String::new();
-    let mut last_pct = -1.0f32;
-    loop {
-        if job.cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = err_task.join();
-            bail!("cancelled");
-        }
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {
-                let trimmed = line.trim();
-                let us = trimmed
-                    .strip_prefix("out_time_us=")
-                    .and_then(|v| v.parse::<i64>().ok());
-                if let Some(us) = us
-                    && job.duration_ms > 0
-                {
-                    let pct = (us as f32 / (job.duration_ms as f32 * 1000.0)).clamp(0.0, 0.99);
-                    if pct - last_pct >= 0.01 {
-                        last_pct = pct;
-                        progress(pct);
-                    }
-                }
-            }
-            Err(_) if job.cancel.load(Ordering::Relaxed) => {
-                let _ = child.wait();
-                let _ = err_task.join();
-                bail!("cancelled");
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = err_task.join();
-                return Err(e).context("reading ffmpeg progress");
-            }
-        }
-    }
-    if job.cancel.load(Ordering::Relaxed) {
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = err_task.join();
-        bail!("cancelled");
-    }
-    let status = child.wait().context("waiting for ffmpeg")?;
-    let err = err_task.join().unwrap_or_default();
-    if job.cancel.load(Ordering::Relaxed) {
-        bail!("cancelled");
-    }
-    if !status.success() {
-        bail!(
-            "{}",
-            last_line(&err).unwrap_or_else(|| "ffmpeg could not write the video".into())
-        );
-    }
-    Ok(())
-}
-
-fn last_line(bytes: &[u8]) -> Option<String> {
-    String::from_utf8_lossy(bytes)
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .next_back()
-        .map(str::to_string)
 }
 
 /// Deletes `path` on drop unless `keep` is set after a successful rename.
@@ -556,14 +412,6 @@ impl Drop for Scratch {
     }
 }
 
-struct Flag(Arc<AtomicBool>);
-
-impl Drop for Flag {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
-
 pub fn file_size_label(path: &Path) -> String {
     match std::fs::metadata(path).map(|m| m.len()) {
         Ok(n) if n >= 1 << 30 => format!("{:.1} GB", n as f64 / (1u64 << 30) as f64),
@@ -580,7 +428,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
-    use super::{embed_subtitles, probe, tool};
+    use super::{burn_subtitles, probe, tool};
 
     const CUE: &str = "1\n00:00:00,000 --> 00:00:00,300\n你好\n";
 
@@ -610,12 +458,80 @@ mod tests {
             .unwrap_or_default()
     }
 
+    fn bright_pixels(ffmpeg: &std::path::Path, path: &std::path::Path, at: &str) -> usize {
+        let out = Command::new(ffmpeg)
+            .args(["-nostdin", "-v", "error", "-ss", at, "-i"])
+            .arg(path)
+            .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+            .output();
+        out.map(|o| {
+            o.stdout
+                .chunks_exact(4)
+                .filter(|p| p[0] > 180 && p[1] > 180 && p[2] > 180)
+                .count()
+        })
+        .unwrap_or_default()
+    }
+
     #[test]
-    fn copies_h264_and_embeds_the_cue() {
+    fn burns_the_cue_into_h264_video() {
         let Some(ffmpeg) = ffmpeg() else { return };
         let dir = std::env::temp_dir();
         let src = dir.join(format!("taurus-emb-h264-{}.mp4", std::process::id()));
         let dest = dir.join(format!("taurus-emb-h264-out-{}.mp4", std::process::id()));
+        let built = Command::new(&ffmpeg)
+            .args([
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=0x2244aa:s=160x90:d=0.4",
+                "-vf",
+                "setsar=2/1",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:v",
+                "libx264",
+                "-an",
+            ])
+            .arg(&src)
+            .status();
+        if built.is_err() || !built.unwrap().success() {
+            let _ = std::fs::remove_file(&src);
+            return;
+        }
+        let before = video_md5(&ffmpeg, &src);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let result = burn_subtitles(&src, CUE, &dest, 400, &cancel, |_| {});
+        let after = video_md5(&ffmpeg, &dest);
+        let text = cue_text(&ffmpeg, &dest);
+        let bright = bright_pixels(&ffmpeg, &dest, "0.15");
+        let meta = probe(&dest).ok();
+        let kind = meta.as_ref().and_then(|p| p.video_codec.clone());
+        let aspect = meta.as_ref().and_then(|p| p.pixel_aspect);
+        let _ = std::fs::remove_file(&src);
+        let _ = std::fs::remove_file(&dest);
+        result.expect("burn");
+        assert_eq!(kind.as_deref(), Some("h264"));
+        assert_eq!(aspect, Some((2, 1)));
+        assert_ne!(before, after, "the cue should change the picture");
+        assert!(
+            text.is_empty(),
+            "burned exports should not add a subtitle track: {text}"
+        );
+        assert!(bright > 20, "only {bright} bright pixels in the cue frame");
+    }
+
+    #[test]
+    fn burns_rotated_video_at_its_display_size() {
+        let Some(ffmpeg) = ffmpeg() else { return };
+        let dir = std::env::temp_dir();
+        let src = dir.join(format!("taurus-rot-src-{}.mp4", std::process::id()));
+        let rotated = dir.join(format!("taurus-rot-in-{}.mp4", std::process::id()));
+        let dest = dir.join(format!("taurus-rot-out-{}.mp4", std::process::id()));
         let built = Command::new(&ffmpeg)
             .args([
                 "-y",
@@ -633,27 +549,36 @@ mod tests {
                 "-an",
             ])
             .arg(&src)
-            .status();
-        if built.is_err() || !built.unwrap().success() {
+            .status()
+            .is_ok_and(|s| s.success());
+        let rotated_metadata = built
+            && Command::new(&ffmpeg)
+                .args(["-y", "-hide_banner", "-loglevel", "error"])
+                .args(["-display_rotation:v:0", "90", "-i"])
+                .arg(&src)
+                .args(["-c", "copy"])
+                .arg(&rotated)
+                .status()
+                .is_ok_and(|s| s.success());
+        if !rotated_metadata {
             let _ = std::fs::remove_file(&src);
+            let _ = std::fs::remove_file(&rotated);
             return;
         }
-        let before = video_md5(&ffmpeg, &src);
         let cancel = Arc::new(AtomicBool::new(false));
-        let result = embed_subtitles(&src, CUE, &dest, 400, &cancel, |_| {});
-        let after = video_md5(&ffmpeg, &dest);
-        let text = cue_text(&ffmpeg, &dest);
-        let kind = probe(&dest).ok().and_then(|p| p.video_codec);
+        let result = burn_subtitles(&rotated, CUE, &dest, 400, &cancel, |_| {});
+        let size = probe(&dest).ok().and_then(|p| p.video_size);
+        let bright = bright_pixels(&ffmpeg, &dest, "0.15");
         let _ = std::fs::remove_file(&src);
+        let _ = std::fs::remove_file(&rotated);
         let _ = std::fs::remove_file(&dest);
-        result.expect("embed");
-        assert_eq!(kind.as_deref(), Some("h264"));
-        assert_eq!(before, after, "h264 picture should be copied");
-        assert!(text.contains("你好"), "{text}");
+        result.expect("burn");
+        assert_eq!(size, Some((90, 160)));
+        assert!(bright > 20, "only {bright} bright pixels in the cue frame");
     }
 
     #[test]
-    fn reencodes_pcm_audio_and_embeds_the_cue() {
+    fn reencodes_pcm_audio_without_a_subtitle_track() {
         let Some(ffmpeg) = ffmpeg() else { return };
         let dir = std::env::temp_dir();
         let src = dir.join(format!("taurus-emb-pcm-{}.mov", std::process::id()));
@@ -687,15 +612,18 @@ mod tests {
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        let result = embed_subtitles(&src, CUE, &dest, 400, &cancel, |_| {});
+        let result = burn_subtitles(&src, CUE, &dest, 400, &cancel, |_| {});
         let text = cue_text(&ffmpeg, &dest);
         let audio = probe(&dest)
             .ok()
             .and_then(|p| p.audio.first().map(|a| a.codec.clone()));
         let _ = std::fs::remove_file(&src);
         let _ = std::fs::remove_file(&dest);
-        result.expect("embed");
+        result.expect("burn");
         assert_eq!(audio.as_deref(), Some("aac"));
-        assert!(text.contains("你好"), "{text}");
+        assert!(
+            text.is_empty(),
+            "burned exports should not add a subtitle track: {text}"
+        );
     }
 }

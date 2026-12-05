@@ -443,7 +443,7 @@ pub struct CorrectJob {
     pub(crate) cancel: Arc<AtomicBool>,
 }
 
-/// A video being written with this project's cues in a subtitle track.
+/// A video being written with this project's cues burned into the picture.
 pub struct VideoExport {
     pub pct: f32,
     pub pid: String,
