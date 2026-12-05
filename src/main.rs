@@ -17,6 +17,7 @@
 )]
 
 mod app;
+mod burn;
 mod capture;
 mod data;
 #[cfg(test)]

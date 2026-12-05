@@ -28,6 +28,7 @@ rustfft = "6"
 half = "2"
 sha2 = "0.10"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
+cosmic-text = "0.14.2"
 
 [profile.dev]
 opt-level = 1
