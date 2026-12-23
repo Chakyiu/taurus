@@ -128,9 +128,17 @@ impl Workbench {
                     .px(bp.pad_x())
                     .children(partial)
                     .child(empty_state(
-                        "Listening",
+                        if self.settings.live_caption {
+                            "Listening"
+                        } else {
+                            "Recording"
+                        },
                         self.live.engine_note.clone().unwrap_or_else(|| {
-                            "Lines appear here as soon as someone speaks.".into()
+                            if self.settings.live_caption {
+                                "Lines appear here as soon as someone speaks.".into()
+                            } else {
+                                "Live caption is off. This session is recording only.".into()
+                            }
                         }),
                         vec![],
                     ))
@@ -138,7 +146,11 @@ impl Workbench {
             } else {
                 let text = if capturing {
                     self.live.engine_note.clone().unwrap_or_else(|| {
-                        "Listening. Lines appear here as soon as someone speaks.".into()
+                        if self.settings.live_caption {
+                            "Listening. Lines appear here as soon as someone speaks.".into()
+                        } else {
+                            "Recording. Live caption is off.".into()
+                        }
                     })
                 } else if extracting {
                     "Lines appear here as soon as the track is read.".into()

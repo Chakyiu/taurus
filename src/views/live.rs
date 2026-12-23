@@ -373,15 +373,39 @@ impl Workbench {
                                 }),
                         )
                         .when(recording, |d| {
+                            let clock = if self.settings.live_caption {
+                                "Captions follow its clock, so this capture can't pause."
+                            } else {
+                                "This capture can't pause."
+                            };
                             d.child(hint(format!(
-                                "{} Saved as a movie with the project. Captions follow its clock, so this capture can't pause.",
+                                "{} Saved as a movie with the project. {clock}",
                                 self.live.video_quality.hint()
                             )))
                         }),
                 )
             })
+            .child(
+                col()
+                    .gap(px(6.))
+                    .child(
+                        switch("live-caption", self.settings.live_caption, "Live caption").when(
+                            idle,
+                            |d| {
+                                d.on_click(
+                                    cx.listener(|this, _, _, cx| this.toggle_live_caption(cx)),
+                                )
+                            },
+                        ),
+                    )
+                    .when(!self.settings.live_caption, |d| {
+                        d.child(hint(
+                            "Records only. You can make captions later from the recording.",
+                        ))
+                    }),
+            )
             .child(self.lang_pair(Sel::LiveFrom, Sel::LiveTo, !idle, cx))
-            .when(!self.settings.asr_ready(), |d| {
+            .when(self.settings.live_caption && !self.settings.asr_ready(), |d| {
                 d.child(
                     row()
                         .flex_wrap()

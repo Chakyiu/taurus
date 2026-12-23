@@ -1482,7 +1482,9 @@ impl Workbench {
     pub fn open_capture(&mut self, cx: &mut Context<Self>) {
         self.new_menu = false;
         self.open_select = None;
-        self.warm_engine();
+        if self.settings.live_caption {
+            self.warm_engine();
+        }
         self.dialog = Some(Dialog::Capture);
         cx.notify();
     }
@@ -1515,7 +1517,7 @@ impl Workbench {
         if self.live.source == Source::Screen {
             return;
         }
-        if !self.settings.asr_ready() {
+        if self.settings.live_caption && !self.settings.asr_ready() {
             self.toast(
                 "Speech recognition is not set up yet. Download a Whisper model or point Taurus at a Qwen3-ASR server.",
                 ToastKind::Warn,
@@ -1617,7 +1619,7 @@ impl Workbench {
             }
         };
         self.live.reset_session();
-        self.live.engine_note = Some(match self.settings.asr {
+        self.live.engine_note = self.settings.live_caption.then(|| match self.settings.asr {
             AsrChoice::Whisper => format!("Loading Whisper {}…", self.settings.whisper_model),
             AsrChoice::QwenLocal => format!(
                 "Loading Qwen3-ASR {}…",
@@ -1638,7 +1640,7 @@ impl Workbench {
         self.live.t0 = Some(Instant::now());
         self.live.status = LiveStatus::Running;
         self.live.session = Some(session);
-        if self.settings.translate && !self.settings.mt_ready() {
+        if self.settings.live_caption && self.settings.translate && !self.settings.mt_ready() {
             self.toast(
                 format!(
                     "Translation is not set up, so this capture writes {} only.",
@@ -1763,7 +1765,29 @@ impl Workbench {
         let name = p.name.clone();
         let n = p.segs.len();
         let open = project_stats(&g, p).flagged;
+        let recorded = p
+            .source_path
+            .as_ref()
+            .is_some_and(|path| Path::new(path).exists());
         self.save_now();
+        if !self.settings.live_caption {
+            if recorded {
+                self.toast(
+                    format!("“{name}” is in Projects · recording saved, no captions."),
+                    ToastKind::Ok,
+                    Some(("Open", ToastAction::Open(pid))),
+                    cx,
+                );
+            } else {
+                self.toast(
+                    format!("“{name}” ended with nothing captured, so it sits empty in Projects."),
+                    ToastKind::Warn,
+                    Some(("Delete it", ToastAction::Delete(pid))),
+                    cx,
+                );
+            }
+            return;
+        }
         if n == 0 && self.live.draining.is_none() {
             self.toast(
                 format!("“{name}” ended with nothing captured, so it sits empty in Projects."),
@@ -1835,12 +1859,12 @@ impl Workbench {
                         });
                     if !repeat {
                         self.live.last_error = Some((e.clone(), Instant::now()));
-                        self.toast(
-                            format!("Speech recognition: {e}."),
-                            ToastKind::Bad,
-                            None,
-                            cx,
-                        );
+                        let prefix = if self.settings.live_caption {
+                            "Speech recognition"
+                        } else {
+                            "Recording"
+                        };
+                        self.toast(format!("{prefix}: {e}."), ToastKind::Bad, None, cx);
                     }
                 }
                 LiveEvent::Stopped => {
