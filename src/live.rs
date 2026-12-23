@@ -1,5 +1,6 @@
 //! The live caption pipeline. Audio capture stays responsive while one
 //! serialized inference worker re-reads provisional lines and commits finals.
+//! With live caption off, the same capture only writes the recording.
 
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
@@ -21,6 +22,7 @@ use crate::media::SAMPLE_RATE;
 use crate::store;
 use crate::subs::is_cjk;
 
+#[derive(Debug)]
 pub enum LiveEvent {
     /// The recogniser is loaded and listening.
     Ready,
@@ -122,11 +124,17 @@ pub fn start(
     let (tx, events) = channel();
     let paused = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
+    let caption = settings.live_caption;
     let settings = settings.clone();
     let (p, s) = (paused.clone(), stop.clone());
     std::thread::Builder::new()
         .name("taurus-live".into())
         .spawn(move || {
+            if !caption {
+                let _ = (lang, offset_ms);
+                record_only_loop(recording, audio_rx, &p, &s, &tx);
+                return;
+            }
             let engine = match Engine::load(&settings) {
                 Ok(e) => e,
                 Err(e) => {
@@ -152,6 +160,73 @@ pub fn start(
         _capture: capture,
         video,
     })
+}
+
+/// Records audio and reports levels. No recogniser is loaded and no captions
+/// are emitted, so a session with live caption off can run without a model.
+fn record_only_loop(
+    mut recording: Recording,
+    audio: capture::AudioReceiver,
+    paused: &AtomicBool,
+    stop: &AtomicBool,
+    tx: &Sender<LiveEvent>,
+) {
+    let _ = tx.send(LiveEvent::Ready);
+    let mut level_acc: Vec<f32> = Vec::new();
+    let mut audio_drop_reported = false;
+    let mut write_failed = false;
+    loop {
+        if audio.take_dropped() && !audio_drop_reported {
+            audio_drop_reported = true;
+            let _ = tx.send(LiveEvent::Error(
+                "Live audio was dropped because the capture queue filled.".into(),
+            ));
+        }
+        if stop.load(Ordering::Relaxed) {
+            drop(recording);
+            let _ = tx.send(LiveEvent::Stopped);
+            return;
+        }
+        let block = match audio.recv_timeout(Duration::from_millis(100)) {
+            Ok(b) => b,
+            Err(capture::AudioRecvError::Timeout) => continue,
+            Err(capture::AudioRecvError::Disconnected) => {
+                let _ = tx.send(LiveEvent::Error("the audio source stopped".into()));
+                drop(recording);
+                let _ = tx.send(LiveEvent::Stopped);
+                return;
+            }
+        };
+        let mut blocks = vec![block];
+        loop {
+            match audio.try_recv() {
+                Ok(b) => blocks.push(b),
+                Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
+            }
+        }
+        if paused.load(Ordering::Relaxed) {
+            level_acc.clear();
+            let _ = tx.send(LiveEvent::Level(0.0));
+            continue;
+        }
+        for b in blocks {
+            if !write_failed {
+                if let Err(e) = recording.push(&b) {
+                    let path = recording.path.display().to_string();
+                    write_failed = true;
+                    let _ = tx.send(LiveEvent::Error(format!(
+                        "stopped recording the audio to {path}: {e}"
+                    )));
+                }
+            }
+            level_acc.extend_from_slice(&b);
+            if level_acc.len() >= SAMPLE_RATE / 10 {
+                let lvl = (rms(&level_acc) * 6.0).min(1.0);
+                let _ = tx.send(LiveEvent::Level(lvl));
+                level_acc.clear();
+            }
+        }
+    }
 }
 
 const FRAME: usize = SAMPLE_RATE / 50; // 20 ms
@@ -852,6 +927,144 @@ mod tests {
             alerts.report(&anyhow::anyhow!("bang")).as_deref(),
             Some("bang")
         );
+    }
+
+    fn wait_for(rx: &Receiver<LiveEvent>, pred: impl Fn(&LiveEvent) -> bool) -> Vec<LiveEvent> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut events = Vec::new();
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(e) => {
+                    let done = pred(&e);
+                    events.push(e);
+                    if done {
+                        events.extend(rx.try_iter());
+                        return events;
+                    }
+                }
+                Err(_) => events.extend(rx.try_iter()),
+            }
+        }
+        events
+    }
+
+    fn caption_events(events: &[LiveEvent]) -> usize {
+        events
+            .iter()
+            .filter(|e| matches!(e, LiveEvent::Partial(_) | LiveEvent::Final { .. }))
+            .count()
+    }
+
+    fn temp_wav(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "taurus-{tag}-{}-{}.wav",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    #[test]
+    fn record_only_writes_audio_and_emits_no_captions() {
+        let path = temp_wav("record-only");
+        let recording = Recording::create(&path).unwrap();
+        let (audio_tx, audio_rx) = capture::audio_queue(3 * SAMPLE_RATE);
+        let (tx, rx) = channel();
+        let paused = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let samples = SAMPLE_RATE / 5;
+        let worker = std::thread::spawn({
+            let paused = paused.clone();
+            let stop = stop.clone();
+            move || record_only_loop(recording, audio_rx, &paused, &stop, &tx)
+        });
+        let mut events = wait_for(&rx, |e| matches!(e, LiveEvent::Ready));
+        assert!(
+            events.iter().any(|e| matches!(e, LiveEvent::Ready)),
+            "record-only starts: {events:?}"
+        );
+        audio_tx.push_pcm(vec![0.2; samples]);
+        events.extend(wait_for(&rx, |e| matches!(e, LiveEvent::Level(_))));
+        assert!(
+            events.iter().any(|e| matches!(e, LiveEvent::Level(_))),
+            "record-only still reports levels: {events:?}"
+        );
+        stop.store(true, Ordering::Relaxed);
+        worker.join().unwrap();
+        events.extend(rx.try_iter());
+        drop(audio_tx);
+        assert!(
+            events.iter().any(|e| matches!(e, LiveEvent::Ready)),
+            "record-only still reports ready: {events:?}"
+        );
+        assert!(
+            events.iter().any(|e| matches!(e, LiveEvent::Stopped)),
+            "record-only still reports stopped: {events:?}"
+        );
+        assert_eq!(
+            caption_events(&events),
+            0,
+            "record-only must not emit captions: {events:?}"
+        );
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            bytes.len() > 44,
+            "the recording holds the samples that were heard"
+        );
+        let data = u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize;
+        assert_eq!(data, samples * 2);
+    }
+
+    #[test]
+    fn record_only_pause_skips_audio_and_still_emits_no_captions() {
+        let path = temp_wav("record-pause");
+        let recording = Recording::create(&path).unwrap();
+        let (audio_tx, audio_rx) = capture::audio_queue(3 * SAMPLE_RATE);
+        let (tx, rx) = channel();
+        let paused = Arc::new(AtomicBool::new(true));
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker = std::thread::spawn({
+            let paused = paused.clone();
+            let stop = stop.clone();
+            move || record_only_loop(recording, audio_rx, &paused, &stop, &tx)
+        });
+        let mut events = wait_for(&rx, |e| matches!(e, LiveEvent::Ready));
+        audio_tx.push_pcm(vec![0.4; SAMPLE_RATE / 10]);
+        events.extend(wait_for(
+            &rx,
+            |e| matches!(e, LiveEvent::Level(l) if *l == 0.0),
+        ));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, LiveEvent::Level(l) if *l == 0.0)),
+            "paused record-only consumes audio without writing it: {events:?}"
+        );
+        paused.store(false, Ordering::Relaxed);
+        let kept = SAMPLE_RATE / 10;
+        audio_tx.push_pcm(vec![0.3; kept]);
+        events.extend(wait_for(
+            &rx,
+            |e| matches!(e, LiveEvent::Level(l) if *l > 0.0),
+        ));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, LiveEvent::Level(l) if *l > 0.0)),
+            "record-only resumes writing after pause: {events:?}"
+        );
+        stop.store(true, Ordering::Relaxed);
+        worker.join().unwrap();
+        events.extend(rx.try_iter());
+        drop(audio_tx);
+        assert_eq!(caption_events(&events), 0, "{events:?}");
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let data = u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize;
+        assert_eq!(data, kept * 2, "paused audio is not written");
     }
 
     #[test]

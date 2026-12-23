@@ -1351,6 +1351,18 @@ impl Workbench {
         cx.notify();
     }
 
+    /// The remembered answer to "caption while recording?" for the next capture.
+    pub fn toggle_live_caption(&mut self, cx: &mut Context<Self>) {
+        self.settings.live_caption = !self.settings.live_caption;
+        if let Err(e) = store::save_settings(&self.settings) {
+            eprintln!("saving settings: {e:#}");
+        }
+        if self.settings.live_caption {
+            self.warm_engine();
+        }
+        cx.notify();
+    }
+
     // ─── live: profiles ────────────────────────────────────
 
     pub fn profile(&self, name: &str) -> Option<&CaptureProfile> {

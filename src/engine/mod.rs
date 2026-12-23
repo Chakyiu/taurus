@@ -42,6 +42,8 @@ pub struct Settings {
     pub mt_key: String,
     /// Whether new projects are translated; the switch remembers its last use.
     pub translate: bool,
+    /// Whether a live capture writes captions as it records. On by default.
+    pub live_caption: bool,
     /// Language code for summaries. Empty means the project's reading language.
     pub summary_lang: String,
     /// Chat model for summaries. Empty means the translation model.
@@ -92,6 +94,7 @@ impl Default for Settings {
             mt_model: "qwen3:8b".into(),
             mt_key: String::new(),
             translate: false,
+            live_caption: true,
             summary_lang: String::new(),
             summary_model: String::new(),
             summary_long: false,
@@ -412,5 +415,17 @@ mod tests {
     #[test]
     fn accepts_a_body_of_the_announced_length() {
         assert!(whole_body(142 << 20, 142 << 20).is_ok());
+    }
+
+    #[test]
+    fn live_caption_defaults_on_and_old_settings_keep_it() {
+        assert!(Settings::default().live_caption);
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(
+            old.live_caption,
+            "a settings file from before the switch still captions"
+        );
+        let off: Settings = serde_json::from_str(r#"{"live_caption":false}"#).unwrap();
+        assert!(!off.live_caption);
     }
 }

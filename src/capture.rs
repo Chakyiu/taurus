@@ -107,6 +107,12 @@ impl AudioSender {
         self.0.dropped.store(true, Ordering::Relaxed);
     }
 
+    /// Queue a block for the live worker. Tests feed the record-only path this way.
+    #[cfg(test)]
+    pub(crate) fn push_pcm(&self, pcm: Vec<f32>) {
+        let _ = self.try_send(pcm);
+    }
+
     fn try_send(&self, pcm: Vec<f32>) -> AudioSendStatus {
         if pcm.is_empty() {
             return AudioSendStatus::Sent;
