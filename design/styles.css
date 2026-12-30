@@ -45,6 +45,43 @@
   --ease-in:  cubic-bezier(.5,0,.8,.3);
 }
 
+/* Paper, the light counterpart. Night :root above stays. Apply with
+   data-theme="paper" on html. Video stage and overlay colours stay hardcoded. */
+[data-theme="paper"] {
+  --bg:        #F4F6F8;
+  --surface:   #FFFFFF;
+  --surface-2: #EEF1F4;
+  --surface-3: #E4E9EE;
+  --line:      #D0D7DE;
+  --line-soft: #E6EBEF;
+
+  --text:   #1B232B;
+  --text-2: #4A5966;
+  --text-3: #4F5D6A;
+
+  --accent:       #0E7490;
+  --accent-hover: #0C637A;
+  --accent-dim:   #3D8A96;
+  --accent-ink:   #FFFFFF;
+  --accent-wash:  #E5F4F6;
+  --accent-text:  #0B5F6C;
+  --link-hover:   #0A5360;
+
+  --ok:         #1B6B43;
+  --ok-wash:    #E5F5EC;
+  --warn:       #8A5A00;
+  --warn-text:  #7A5200;
+  --warn-wash:  #FBF3D9;
+  --danger:     #C23B36;
+  --danger-hover:#A8322E;
+  --danger-ink: #FFFFFF;
+  --danger-wash:#FBEAEA;
+  --danger-text:#9B2C28;
+
+  --backdrop: #1B232B99;
+  --scrollbar-thumb-hover: #C5CED6;
+}
+
 * { box-sizing: border-box; }
 
 html, body {
@@ -1211,3 +1248,63 @@ input[type="range"]::-moz-range-thumb {
   }
   .vu.is-live span { transform: scaleY(.55); }
 }
+
+/* Paper readability: translations use accent_text, not Night #9BE6F0.
+   Provisional live words stay on Paper text_3. Overlay stays white-on-dark. */
+[data-theme="paper"] ::selection {
+  background: var(--accent-wash);
+  color: var(--text);
+}
+[data-theme="paper"] .od-scroll::-webkit-scrollbar-thumb:hover {
+  background: #C5CED6;
+  background-clip: content-box;
+}
+[data-theme="paper"] .btn-primary:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: var(--accent-ink);
+}
+[data-theme="paper"] .btn-danger {
+  color: var(--danger-ink);
+}
+[data-theme="paper"] .btn-danger:hover {
+  background: var(--danger-hover);
+  border-color: var(--danger-hover);
+}
+[data-theme="paper"] .btn-danger-ghost:hover { color: var(--danger-text); }
+[data-theme="paper"] .err { color: var(--danger-text); }
+[data-theme="paper"] .chip.is-on,
+[data-theme="paper"] .radio-tile:has(input:checked) .tile-name,
+[data-theme="paper"] .status-chip[data-state="live"],
+[data-theme="paper"] .line-trans,
+[data-theme="paper"] .term-dst,
+[data-theme="paper"] .pill[data-s="working"],
+[data-theme="paper"] .seg-tr,
+[data-theme="paper"] .flag[data-f="term"],
+[data-theme="paper"] .gl-target,
+[data-theme="paper"] .gl-rule[data-r="prefer"],
+[data-theme="paper"] .exp-hist-fmt,
+[data-theme="paper"] .preview .pv-tc,
+[data-theme="paper"] .nav-item[aria-current="page"] {
+  color: var(--accent-text);
+}
+[data-theme="paper"] .status-chip[data-state="paused"],
+[data-theme="paper"] .pill[data-s="review"],
+[data-theme="paper"] .flag[data-f="fast"],
+[data-theme="paper"] .flag[data-f="long"],
+[data-theme="paper"] .flag[data-f="gap"],
+[data-theme="paper"] .check-item[data-ok="no"] {
+  color: var(--warn-text);
+}
+[data-theme="paper"] .pill[data-s="failed"],
+[data-theme="paper"] .flag[data-f="none"],
+[data-theme="paper"] .gl-rule[data-r="forbid"] {
+  color: var(--danger-text);
+}
+[data-theme="paper"] .provisional { color: var(--text-3) !important; }
+[data-theme="paper"] .tc { font-size: 12.5px; }
+[data-theme="paper"] .dlg::backdrop { background: #1B232B99; }
+[data-theme="paper"] .overlay-bar,
+[data-theme="paper"] .cap-stage { background: #05080A; }
+[data-theme="paper"] .overlay-orig { color: #C3D0DA; }
+[data-theme="paper"] .overlay-trans { color: #FFFFFF; }

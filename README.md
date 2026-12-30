@@ -23,7 +23,7 @@
 - **Playback.** Play the project's audio, click a timestamp to jump to it, and the list follows along. Space plays and pauses.
 - **Glossary.** Terms you prefer, keep untranslated, or never want to see. Each one applies to every project or to just one.
 - **Export.** SRT, VTT, ASS, plain text, or a video with the subtitles burned into the picture. The original video is left where it is. You can include the original, the translation or both, with optional speaker names, line wrapping and merging.
-- **Updates.** Taurus looks for a new release once a day, downloads it in the background, checks it against its published checksum and puts it in place; **Restart to update** in the top bar starts the new version. **About** shows the version, checks on demand, and turns automatic updates off.
+- **Updates.** Taurus looks for a new release once a day, downloads it in the background, checks it against its published checksum and puts it in place; **Restart to update** in the top bar starts the new version. **About** shows the version, checks on demand, turns automatic updates off, and switches the theme.
 
 <p align="center">
   <img src="docs/speakers.png" width="820" alt="Lines labelled by speaker">
@@ -81,6 +81,8 @@ The first live caption asks for **Screen & System Audio Recording** permission, 
 6. Click **Summarize** in a project's toolbar and choose the language, the model and the length. The account is saved with the project.
 7. Click **Export** when the lines read well.
 
+Taurus opens in **Paper**. **About** has a **Theme** control for **Night** and **Paper**; the choice is saved, and a stored Night or Paper setting is kept.
+
 ## Where your data lives
 
 Everything is stored in `~/Library/Application Support/Taurus`:
@@ -88,7 +90,7 @@ Everything is stored in `~/Library/Application Support/Taurus`:
 | Path | Contents |
 |---|---|
 | `library.json` | Projects (lines, translations, speakers) and the glossary |
-| `settings.json` | Engine choices and the translation endpoint |
+| `settings.json` | Engine choices, the translation endpoint, and the theme (`night` or `paper`) |
 | `recordings/<project>.wav` | Audio from a live caption that does not record the screen (16 kHz mono) |
 | `models/` | Downloaded speech and speaker models |
 
@@ -134,6 +136,7 @@ src/
   subs.rs         SRT, VTT and ASS parsing
   data.rs         projects, checks, glossary rules, export
   store.rs        files on disk
+  theme.rs        Night and Paper design tokens
   update.rs       finding, checking and installing new releases
 assets/icon/      app icon; regenerate with `python3 assets/icon/make_icon.py`
 design/           the original design handoff

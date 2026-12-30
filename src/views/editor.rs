@@ -278,7 +278,7 @@ impl Workbench {
                         .justify_center()
                         .px(px(24.))
                         .text_size(t::T_SMALL)
-                        .text_color(t::text_2())
+                        .text_color(t::stage_muted())
                         .text_center()
                         .child("Waiting for the picture…"),
                 )
@@ -351,7 +351,7 @@ impl Workbench {
                         .justify_center()
                         .px(px(24.))
                         .text_size(t::T_SMALL)
-                        .text_color(t::text_2())
+                        .text_color(t::stage_muted())
                         .text_center()
                         .child(error.unwrap_or_else(|| "Loading the video…".into())),
                 )
