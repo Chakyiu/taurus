@@ -7,8 +7,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Context, Corner, Div, Entity, ExternalPaths,
     Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    anchored, deferred, div, img, px, relative,
+    ParentElement, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, anchored, deferred, div, img, px, relative,
 };
 use gpui_component::input::{Input, InputState};
 
@@ -88,21 +88,12 @@ impl Workbench {
                             cx.listener(|this, _, w, cx| this.show_view(View::Glossary, w, cx)),
                         ),
                     )
-                    .child(
-                        button(
-                            "top-about",
-                            Btn::Quiet,
-                            Some(Icon::Info),
-                            (!bp.mobile()).then_some("About"),
-                            false,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.open_about(cx))),
-                    )
+                    .child(self.about_button(bp, cx))
                     .child(self.new_button(cx));
             }
             View::Glossary => {
                 left = left.child(back()).child(self.crumb("Glossary"));
-                right = right.child(
+                right = right.child(self.about_button(bp, cx)).child(
                     button(
                         "gl-add",
                         Btn::Primary,
@@ -158,6 +149,7 @@ impl Workbench {
                             }),
                     );
                 }
+                right = right.child(self.about_button(bp, cx));
             }
         }
         div()
@@ -192,6 +184,17 @@ impl Workbench {
                     ),
             )
             .into_any_element()
+    }
+
+    fn about_button(&self, bp: Bp, cx: &mut Context<Self>) -> Stateful<Div> {
+        button(
+            "top-about",
+            Btn::Quiet,
+            Some(Icon::Info),
+            (!bp.mobile()).then_some("About"),
+            false,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.open_about(cx)))
     }
 
     /// Double-click on the bar, away from a control, follows the system
@@ -1189,6 +1192,38 @@ impl Workbench {
                     .child("A subtitle workbench for macOS: caption live audio, transcribe videos, tell speakers apart, and translate, all on your own Mac."),
             )
             .child(hint("Released under the MIT License."))
+            .child(
+                col()
+                    .gap(px(10.))
+                    .child(label("Theme"))
+                    .child(
+                        segmented()
+                            .child(
+                                seg_button(
+                                    "theme-night",
+                                    None,
+                                    "Night",
+                                    self.settings.theme == t::ThemeId::Night,
+                                    false,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.set_theme(t::ThemeId::Night, window, cx)
+                                })),
+                            )
+                            .child(
+                                seg_button(
+                                    "theme-paper",
+                                    None,
+                                    "Paper",
+                                    self.settings.theme == t::ThemeId::Paper,
+                                    false,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.set_theme(t::ThemeId::Paper, window, cx)
+                                })),
+                            ),
+                    ),
+            )
             .child(
                 col()
                     .gap(px(10.))

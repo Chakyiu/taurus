@@ -65,6 +65,9 @@ pub struct Settings {
     pub auto_update: bool,
     /// When a new release was last looked for, in seconds since 1970.
     pub update_checked: i64,
+    /// `"night"` or `"paper"`. Missing or unknown values open in Paper.
+    #[serde(default)]
+    pub theme: crate::theme::ThemeId,
 }
 
 /// What to listen to and record, saved under a name.
@@ -105,6 +108,7 @@ impl Default for Settings {
             last_capture: None,
             auto_update: true,
             update_checked: 0,
+            theme: crate::theme::ThemeId::Paper,
         }
     }
 }
@@ -427,5 +431,28 @@ mod tests {
         );
         let off: Settings = serde_json::from_str(r#"{"live_caption":false}"#).unwrap();
         assert!(!off.live_caption);
+    }
+
+    #[test]
+    fn theme_defaults_to_paper_and_keeps_a_saved_choice() {
+        assert_eq!(Settings::default().theme, crate::theme::ThemeId::Paper);
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            old.theme,
+            crate::theme::ThemeId::Paper,
+            "a settings file from before the picker opens in Paper"
+        );
+        let night: Settings = serde_json::from_str(r#"{"theme":"night"}"#).unwrap();
+        assert_eq!(night.theme, crate::theme::ThemeId::Night);
+        let paper: Settings = serde_json::from_str(r#"{"theme":"paper"}"#).unwrap();
+        assert_eq!(paper.theme, crate::theme::ThemeId::Paper);
+        let unknown: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!(unknown.theme, crate::theme::ThemeId::Paper);
+        let saved = serde_json::to_value(Settings {
+            theme: crate::theme::ThemeId::Night,
+            ..Settings::default()
+        })
+        .unwrap();
+        assert_eq!(saved["theme"], "night");
     }
 }

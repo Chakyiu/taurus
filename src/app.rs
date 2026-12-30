@@ -728,6 +728,7 @@ impl Workbench {
 
         let lib = store::load_library();
         let settings = store::load_settings();
+        crate::theme::apply(settings.theme, Some(window), &mut *cx);
         let glossary = lib.glossary;
         let mut projects = lib.projects;
         let mut resume = Vec::new();

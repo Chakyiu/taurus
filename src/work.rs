@@ -3518,6 +3518,24 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Swap Night or Paper, persist the choice, and redraw without a restart.
+    pub fn set_theme(
+        &mut self,
+        theme: crate::theme::ThemeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.theme == theme {
+            return;
+        }
+        self.settings.theme = theme;
+        crate::theme::apply(theme, Some(window), &mut *cx);
+        if let Err(e) = store::save_settings(&self.settings) {
+            eprintln!("saving settings: {e:#}");
+        }
+        cx.notify();
+    }
+
     /// The release on offer, or the list of releases, on GitHub.
     pub fn open_release_page(&mut self, cx: &mut Context<Self>) {
         let page = match &self.update {
